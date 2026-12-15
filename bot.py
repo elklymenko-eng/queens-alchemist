@@ -424,6 +424,7 @@ async def datereflection_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
 def alchemy_menu():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🧘 Practice Library", callback_data="menu:practices")],
+        [InlineKeyboardButton("Discover Your Archetypes", callback_data="menu:archetypes")],
         [InlineKeyboardButton("✨ Daily Love Alchemy", callback_data="menu:daily")],
         [InlineKeyboardButton("My Love Alchemy Journey", callback_data="menu:lovejourney")],
         [InlineKeyboardButton("💞 Date Reflection", callback_data="menu:datereflection")],
@@ -581,6 +582,8 @@ async def menu_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = q.data
     if action == "menu:open":
         await q.message.reply_text("👑 My Alchemy Menu", reply_markup=alchemy_menu())
+    elif action == "menu:archetypes":
+        await q.message.reply_text("Shall we explore your feminine or masculine archetypes? Both are available to everyone.", reply_markup=discovery.markup(discovery.ARCHETYPE_PATHS,"archetype",back=True))
     elif action == "menu:practices":
         await show_practice_library(q.message)
     elif action == "menu:datereflection":
@@ -1003,12 +1006,26 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE, msg_override=
         for i in range(0, len(answer), 3800):
             await update.effective_message.reply_text(answer[i:i+3800], disable_web_page_preview=True)
         await maybe_offer_journal(update, uid, msg, history, used)
-        if used == 15 and not paid_active and not daily_free and not immediate_crisis:
+        if uid not in OWNERS and used == 11 and not paid_active and not daily_free and not immediate_crisis:
+            gender = (discovery_row[0] or "").lower()
+            buttons = [
+                [InlineKeyboardButton("Explore the Practice Library", callback_data="menu:practices")],
+                [InlineKeyboardButton("Discover Your Archetypes", callback_data="menu:archetypes")],
+                [InlineKeyboardButton("Create Your Love Vision", callback_data="menu:lovejourney")],
+            ]
+            if gender == "woman":
+                buttons.append([InlineKeyboardButton("Join the Free Women's Community", url=COMMUNITY_URL)])
+            buttons.extend([
+                [InlineKeyboardButton("Meet Elena — Free Discovery Call", url="https://lifeforcewell.com")],
+                [InlineKeyboardButton("Explore the Alchemy Menu", callback_data="menu:open")],
+            ])
             await update.effective_message.reply_text(
-                "👑 A little invitation, beautiful: you're welcome in The Queen's Inner Circle, "
-                "our free Telegram community for sisterhood, Queen's Alchemy transmissions, "
-                "and conversations about love, dating, and feminine embodiment. "
-                "Join whenever it feels right: " + COMMUNITY_URL,
+                "A little invitation to explore…\n\n"
+                "There's more to our adventure than these conversations. Browse the guided practices whenever you like, discover your inner archetypes, or create your Love Vision."
+                + (" You can also join our free women's community." if gender == "woman" else "")
+                + "\n\nIf you'd love more personalized guidance, visit my creator Elena's website to learn about her coaching and complimentary discovery call. "
+                "A little less analyzing, a little more alchemy. ✨",
+                reply_markup=InlineKeyboardMarkup(buttons),
                 disable_web_page_preview=True)
         if uid not in OWNERS and not paid_active and not daily_free and remaining == 1:
             await update.effective_message.reply_text(
