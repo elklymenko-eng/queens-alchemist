@@ -867,6 +867,9 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE, msg_override=
         with db() as c:
             pacing_row = c.execute("SELECT turns FROM discovery_pacing WHERE user_id=?", (uid,)).fetchone()
         discovery_turns = pacing_row[0] if pacing_row and history else 0
+        previous_reply = next((t for role,t in reversed(history) if role == "assistant"), "")
+        if len(previous_reply.split()) > 100 or any(p["url"] in previous_reply for p in PRACTICES):
+            discovery_turns = 0
         discovery_early = discovery_turns < 5
         # If a practice was offered in the preceding reply, make an accepted offer actionable.
         prior_assistant = next((t for r, t in reversed(history) if r == "assistant"), "")
@@ -932,13 +935,17 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE, msg_override=
             context_note += "\nRELATIONSHIP PATTERN MODE: Story first, including voice notes. Guided selections are only background. On first short story and subsequent thin answers, ask several attentive clarifying questions across turns before offering a deep interpretation. One question per turn; briefly reflect an actual detail and offer small, grounded observations without pretending certainty. Understand concrete events, feelings, response, the other person’s behavior, and whether the cycle repeats. When enough is known, share a fuller tentative pattern insight that goes beyond paraphrasing. Then introduce the archetype framework clearly (unless already familiar), explore fitting archetypal gifts and protective shadows from the story, and later invite childhood love-learning (care received and relationships observed), always optional and never a claimed cause. Connect these discoveries to present-moment inner union and practical action. Archetypes and inner union are core method stages to introduce when appropriate, not mandatory disclosures; honor user choice. Do not skip story-gathering, force labels, or repeat generic summaries.\n"
         if goal in ("feminine_archetypes", "masculine_archetypes"):
             context_note += "\nEXPLICIT ARCHETYPE DISCOVERY MODE: Prioritize named archetypes, gifts and protective shadows. Queen and King are integrative wholeness, not independent shadow-bearing parts. Always connect insights to love, dating, intimacy, or relationships; in the masculine journey honor purpose and confidence while explicitly bridging them to how he shows up with a partner. End quiz results with a plain-language invitation to share a recent real relationship or dating experience; avoid abstract philosophical questions. The restriction on unsolicited archetype labels applies ONLY outside this mode. ARCHETYPE DISCOVERY MODE: The user has completed the free multiple-choice quiz if four selections appear in discovery context. Give only a brief tentative initial observation, do not restart the quiz. Explore lived experience across normally five questions before a substantial formulation.\n"
-        pacing_instruction = ("\nFINAL TURN PRIORITY: Initial discovery exchange " + str(discovery_turns+1) + " of 5. For personal exploration in EVERY pathway, including Love Vision, give only a brief specific reflection and ONE meaningful question, 30–65 words. No synthesis, lesson, visualization, embodiment exercise, practice invitation, or multi-step advice. Let the user answer. Do not waive this because the story is rich. Direct practical requests, explicit requests for a practice or immediate analysis, and safety concerns take precedence; respond appropriately. " if discovery_early else "\nFINAL TURN PRIORITY: Continue curious discovery whenever a new personal topic arises; do not rush to a practice or lengthy synthesis. Five meaningful questions before deep guidance on a new topic. ")
+        pacing_instruction = ("\nFINAL TURN PRIORITY: Exploratory exchange in current discovery cycle " + str(discovery_turns+1) + " of 5. For personal exploration in EVERY pathway, including Love Vision, give only a brief specific reflection and ONE meaningful question, 30–65 words. No substantial synthesis, lesson, visualization, embodiment exercise, practice invitation, or multi-step advice. A small tentative insight is welcome. Follow named people, specific memories and emotional details in the latest answer. Never mirror the length of a long user message. Let the user answer. Do not waive this because the story is rich. Direct practical requests, explicit requests for a practice or immediate analysis, and safety concerns take precedence; respond appropriately. " if discovery_early else "\nFINAL TURN PRIORITY: Continue curious discovery whenever a new personal topic arises; do not rush to a practice or lengthy synthesis. A deeper response is optional, not due. Offer one substantial insight OR practice, usually 120–220 words, only when grounded in the discoveries. Otherwise continue brief reflection and one question. After a substantial response return to five exploratory exchanges. Never stack a lesson, synthesis and exercise. ")
+        # Explicit requests and potential safety needs may require more space.
+        lower_msg = msg.lower()
+        extended_request = practice_followup or any(term in lower_msg for term in ("in detail", "detailed explanation", "deep analysis", "give me a practice", "guide me through", "write me a", "draft a", "step by step", "suicid", "kill myself", "self-harm", "hurt myself", "danger", "abuse", "assault", "threaten", "unsafe", "emergency", "violence", "hurt me"))
+        output_budget = 1050 if extended_request else (180 if discovery_early else 400)
         await update.effective_chat.send_action("typing")
         try:
             response = await AI.responses.create(
                 model=MODEL, instructions=SYSTEM + "\n\n" + (TEACHINGS_PATH.read_text(encoding="utf-8") if TEACHINGS_PATH.exists() else "") + "\n\n" + context_note + journal_context + pacing_instruction,
                 input=[{"role": r, "content": t} for r, t in history] + [{"role": "user", "content": msg}],
-                max_output_tokens=1050, store=False)
+                max_output_tokens=output_budget, store=False)
             answer = response.output_text.strip() or "What feels most important about this right now?"
         except Exception:
             log.exception("AI request failed")
@@ -1000,8 +1007,9 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE, msg_override=
         with db() as c:
             c.execute("INSERT INTO messages(user_id,role,content) VALUES (?,?,?)", (uid, "user", msg))
             c.execute("INSERT INTO messages(user_id,role,content) VALUES (?,?,?)", (uid, "assistant", answer))
-            if msg_override is None and "?" in answer and not immediate_crisis and len(answer.split()) <= 100:
-                c.execute("INSERT INTO discovery_pacing(user_id,turns) VALUES (?,1) ON CONFLICT(user_id) DO UPDATE SET turns=turns+1", (uid,))
+            if msg_override is None and not immediate_crisis:
+                next_turns = 0 if len(answer.split()) > 100 or any(p["url"] in answer for p in PRACTICES) or practice_followup else min(5, discovery_turns + (1 if "?" in answer else 0))
+                c.execute("INSERT INTO discovery_pacing(user_id,turns) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET turns=excluded.turns", (uid,next_turns))
             if paid_active:
                 subscription.record_reply(c, uid)
             elif daily_free:
@@ -1020,7 +1028,9 @@ async def chat(update: Update, context: ContextTypes.DEFAULT_TYPE, msg_override=
             await update.effective_message.reply_text(answer[i:i+3800], disable_web_page_preview=True)
         await maybe_offer_journal(update, uid, msg, history, used)
         if uid not in OWNERS and used == 11 and not paid_active and not daily_free and not immediate_crisis:
-            gender = (discovery_row[0] or "").lower()
+            with db() as c:
+                gender_row = c.execute("SELECT gender FROM profiles WHERE user_id=?", (uid,)).fetchone()
+            gender = ((gender_row[0] or "") if gender_row else "").lower()
             buttons = [
                 [InlineKeyboardButton("Explore the Practice Library", callback_data="menu:practices")],
                 [InlineKeyboardButton("Discover Your Archetypes", callback_data="menu:archetypes")],
@@ -1203,6 +1213,7 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await gate(update): return
     with db() as c:
         c.execute("DELETE FROM messages WHERE user_id=?", (update.effective_user.id,))
+        c.execute("DELETE FROM discovery_pacing WHERE user_id=?", (update.effective_user.id,))
     await update.effective_message.reply_text(
         "Your stored chat messages have been deleted. Your Alchemy Journal remains separate. "
         "Use /clearjournal confirm to erase it. Your trial count and onboarding choices remain. "
